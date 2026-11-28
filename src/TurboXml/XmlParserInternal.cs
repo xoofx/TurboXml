@@ -36,7 +36,6 @@ internal ref struct XmlParserInternal
     private readonly bool _ignoreDtd;
 
     private char[] _buffer;
-    private bool _bufferIsPooled;
     private int _length;
     private int _lastNameStackIndex;
 
@@ -52,7 +51,6 @@ internal ref struct XmlParserInternal
         _handler = ref handler;
         _stream = ref stream;
         _buffer = ArrayPool<char>.Shared.Rent(128);
-        _bufferIsPooled = true;
         _sliceStart = -1;
         _contentEnd = "<";
         _column = -1;
@@ -64,11 +62,7 @@ internal ref struct XmlParserInternal
     {
         if (_buffer != null)
         {
-            if (_bufferIsPooled)
-            {
-                ArrayPool<char>.Shared.Return(_buffer);
-            }
-
+            ArrayPool<char>.Shared.Return(_buffer);
             _buffer = null!;
         }
     }
@@ -1611,13 +1605,8 @@ internal ref struct XmlParserInternal
         var length = _length;
         var newBuffer = ArrayPool<char>.Shared.Rent(Math.Max(buffer.Length * 2, buffer.Length + minSizeAdd));
         Array.Copy(buffer, newBuffer, length);
-        if (_bufferIsPooled)
-        {
-            ArrayPool<char>.Shared.Return(buffer);
-        }
-
+        ArrayPool<char>.Shared.Return(buffer);
         _buffer = newBuffer;
-        _bufferIsPooled = true;
     }
 
     /// <summary>
@@ -1634,34 +1623,17 @@ internal ref struct XmlParserInternal
 
         // The buffer copies a content of a string input. A reference or a normalized line end is never longer
         // in the content than in the input, so the rest of the input up to the end of the content gives the length to reserve.
+        // The parser can have read the start of the end, for example "]]" of "]]>", so the search starts before the current position.
         // A few characters that the parser already read can still wait to be appended, for example the low surrogate of a character reference.
         const int readNotAppended = 16;
-        var input = text.AsSpan(index);
-        var restLength = input.IndexOf(_copyEnd.AsSpan());
-        if (restLength < 0)
-        {
-            restLength = input.Length;
-        }
+        var copyEnd = _copyEnd;
+        var searchStart = Math.Max(0, index - (copyEnd.Length - 1));
+        var endIndex = text.AsSpan(searchStart).IndexOf(copyEnd.AsSpan());
+        var restLength = endIndex < 0 ? text.Length - index : Math.Max(0, searchStart + endIndex - index);
 
+        // Rent the buffer from the pool, so that a later parse can reuse it.
         var capacity = (long)_length + minSizeAdd + restLength + readNotAppended;
-        var buffer = _buffer;
-        if ((capacity <= buffer.Length * 2L && _bufferIsPooled) || capacity > Array.MaxLength)
-        {
-            Resize(minSizeAdd);
-            return;
-        }
-
-        // A pooled array has a length that is a power of two, which can be almost twice the capacity.
-        // So when doubling is not enough, allocate the exact length. Such a buffer does not go back to the pool.
-        var newBuffer = GC.AllocateUninitializedArray<char>((int)capacity);
-        Array.Copy(buffer, newBuffer, _length);
-        if (_bufferIsPooled)
-        {
-            ArrayPool<char>.Shared.Return(buffer);
-        }
-
-        _buffer = newBuffer;
-        _bufferIsPooled = false;
+        Resize((int)Math.Min(Math.Max(capacity - _buffer.Length, minSizeAdd), Array.MaxLength - _buffer.Length));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
