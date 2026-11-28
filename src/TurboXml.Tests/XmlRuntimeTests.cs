@@ -773,6 +773,28 @@ public class XmlRuntimeTests
     }
 
     [TestMethod]
+    public void TestClosingBracketsInsideText()
+    {
+        var xml = "<a>x]y]]z]</a><b>]</b>";
+        var expecting = """
+                        BeginTag(1:2): a
+                        Content(1:4): x]y]]z]
+                        EndTag(1:13): a
+                        BeginTag(1:16): b
+                        Content(1:18): ]
+                        EndTag(1:21): b
+                        """;
+
+        var handler = new XmlReadPrintHandler() { Writer = new StringWriter() };
+        XmlParser.Parse(xml, ref handler);
+        Assert.AreEqual(NormalizeNewLines(expecting), NormalizeNewLines(handler.Writer.ToString()!));
+
+        handler.Writer = new StringWriter();
+        XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), ref handler);
+        Assert.AreEqual(NormalizeNewLines(expecting), NormalizeNewLines(handler.Writer.ToString()!));
+    }
+
+    [TestMethod]
     public void TestDefaultError()
     {
         var handler = new EmptyReadHandler();
@@ -857,6 +879,234 @@ public class XmlRuntimeTests
         {
             if (Writer is null) return;
             Writer.WriteLine($"XmlDeclaration({line + 1}:{column + 1}): version=\"{version}\" encoding=\"{encoding}\" standalone=\"{standalone}\"");
+        }
+    }
+
+    [TestMethod]
+    public void TestStringInputContentPointsIntoInput()
+    {
+        var longText = new string('t', 100);
+        var xml = $"<?pi data?><!-- comment --><root a=\"{longText}\" b='value'>{longText}<![CDATA[ cdata ]]></root>end";
+        var handler = new ContentSpanHandler(xml);
+        XmlParser.Parse(xml, handler);
+
+        AssertEvents(new[]
+        {
+            "PI(pi): data:input",
+            "Comment: comment :input",
+            $"Attribute(a):{longText}:input",
+            "Attribute(b):value:input",
+            $"Text:{longText}:input",
+            "CData: cdata :input",
+            "Text:end:input",
+        }, handler.Events);
+    }
+
+    [TestMethod]
+    [DataRow("<root>a&amp;b</root>", "Text:a&b:copy")]
+    [DataRow("<root>&amp;ab</root>", "Text:&ab:copy")]
+    // The decoded character is the same as the first character of the entity, and the content ends there.
+    [DataRow("<root>ab&amp;</root>", "Text:ab&:input")]
+    [DataRow("<root>ab&#x41;</root>", "Text:abA:copy")]
+    [DataRow("<root>ab&#x1F600;cd</root>", "Text:ab\U0001F600cd:copy")]
+    [DataRow("<root/>a&lt;b", "Text:a<b:copy")]
+    [DataRow("<root a=\"x&quot;y\"/>", "Attribute(a):x\"y:copy")]
+    [DataRow("<root a=\"x\r\ny\"/>", "Attribute(a):x y:copy")]
+    [DataRow("<root a=\"\"/>", "Attribute(a)::input")]
+    [DataRow("<root><![CDATA[a]]b]c]]></root>", "CData:a]]b]c:input")]
+    [DataRow("<root><![CDATA[]]></root>", "CData::input")]
+    [DataRow("<!--a-b-c--><root/>", "Comment:a-b-c:input")]
+    [DataRow("<!----><root/>", "Comment::input")]
+    [DataRow("<?pi a?b??><root/>", "PI(pi): a?b?:input")]
+    [DataRow("<root>\U0001F600</root>", "Text:\U0001F600:input")]
+    public void TestStringInputContentChangesToCopy(string xml, string expected)
+    {
+        var handler = new ContentSpanHandler(xml);
+        XmlParser.Parse(xml, handler);
+        AssertEvents(new[] { expected }, handler.Events);
+        AssertSameContentAsStream(xml, handler);
+    }
+
+    [TestMethod]
+    public void TestStringInputLongContentWithEntityAfterVectors()
+    {
+        // The entity comes after a run of characters that the parser reads in vectors.
+        foreach (var length in new[] { 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 200 })
+        {
+            var run = new string('x', length);
+            var xml = $"<root a=\"{run}&amp;{run}\">{run}&amp;{run}<![CDATA[{run}]]{run}]]><!--{run}-{run}--></root>{run}&amp;";
+            var handler = new ContentSpanHandler(xml);
+            XmlParser.Parse(xml, handler);
+            AssertEvents(new[]
+            {
+                $"Attribute(a):{run}&{run}:copy",
+                $"Text:{run}&{run}:copy",
+                $"CData:{run}]]{run}:input",
+                $"Comment:{run}-{run}:input",
+                $"Text:{run}&:input",
+            }, handler.Events, $"Length {length}");
+            AssertSameContentAsStream(xml, handler);
+        }
+    }
+
+    [TestMethod]
+    public void TestStringInputLongContentCopyAllocatesContentLength()
+    {
+        // After a reference or a line end, the parser copies the content. The copy must not grow by doubling.
+        var cases = new[]
+        {
+            ("<a>x&amp;", "</a>"),
+            ("<a>x\r\n", "</a>"),
+            ("<a b=\"x&amp;", "\"/>"),
+            ("<a b='x\r\n", "'/>"),
+            ("<a><![CDATA[x\r\n", "]]></a>"),
+            ("<a><!--x\r\n", "--></a>"),
+        };
+
+        const int length = 1_500_000;
+        foreach (var (start, end) in cases)
+        {
+            var xml = start + new string('x', length) + end;
+            var (first, second) = MeasureFirstAndSecondParse(start + "x" + end, xml);
+
+            var contentBytes = (long)length * sizeof(char);
+            Assert.IsTrue(first < contentBytes * 2, $"{start}: the first parse allocated {first} bytes for a content of {contentBytes} bytes.");
+            // The second parse reuses the pooled buffer.
+            Assert.IsTrue(second < contentBytes / 16, $"{start}: the second parse allocated {second} bytes.");
+
+            var spanHandler = new ContentSpanHandler(xml);
+            XmlParser.Parse(xml, spanHandler);
+            Assert.AreEqual(1, spanHandler.Events.Count(e => e.EndsWith(":copy", StringComparison.Ordinal)), start);
+            AssertSameContentAsStream(xml, spanHandler);
+        }
+    }
+
+    [TestMethod]
+    public void TestStringInputContentCopiesReuseBuffer()
+    {
+        // Each copied content is longer than the one before. The buffer grows only when a content does not fit.
+        var builder = new StringBuilder("<r>");
+        for (int i = 0; i < 50; i++)
+        {
+            builder.Append("<e>&amp;").Append('x', 100_000 + 1_000 * i).Append("</e>");
+        }
+
+        var xml = builder.Append("</r>").ToString();
+        var (first, second) = MeasureFirstAndSecondParse("<r><e>&amp;x</e></r>", xml);
+
+        const long largestContentBytes = (100_000 + 1_000 * 49 + 1) * sizeof(char);
+        Assert.IsTrue(first < largestContentBytes * 4, $"The first parse allocated {first} bytes.");
+        Assert.IsTrue(second < largestContentBytes / 16, $"The second parse allocated {second} bytes.");
+    }
+
+    [TestMethod]
+    public void TestStringInputContentCopyDoesNotAllocateRestOfInput()
+    {
+        // The copy of a content gets a buffer for that content only, not for the rest of the input.
+        const int length = 1_000_000;
+        var name = new string('n', 1000);
+        var run = new string('x', length);
+        var cases = new List<string>
+        {
+            $"<a>x&amp;y</a><!--{run}-->",
+            // The name after the copied text grows the buffer, and the next text is long.
+            $"<a>x&amp;y<{name}>{run}</{name}></a>",
+        };
+
+        // The buffer grows while the parser reads the brackets in front of the end of the CDATA section.
+        for (int count = 100; count < 140; count++)
+        {
+            cases.Add($"<a><![CDATA[\r\n{new string('x', count)}]]]]></a><!--{run}-->");
+        }
+
+        foreach (var xml in cases)
+        {
+            var handler = new EmptyHandler();
+            XmlParser.Parse(xml.Replace(run, "x"), ref handler);
+
+            var allocated = GC.GetAllocatedBytesForCurrentThread();
+            XmlParser.Parse(xml, ref handler);
+            allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+
+            Assert.IsTrue(allocated < length / 4, $"{xml[..Math.Min(xml.Length, 60)]}: the parse allocated {allocated} bytes.");
+        }
+    }
+
+    /// <summary>
+    /// Measures the allocations of two parses of <paramref name="xml"/> on a new thread. The thread cache of
+    /// <see cref="System.Buffers.ArrayPool{T}.Shared"/> of a new thread has no buffer of an earlier parse.
+    /// </summary>
+    private static (long First, long Second) MeasureFirstAndSecondParse(string warmUpXml, string xml)
+    {
+        long first = 0;
+        long second = 0;
+        var thread = new Thread(() =>
+        {
+            // Compile the parser code first, so that the measure has only the allocations of the parse.
+            var handler = new EmptyHandler();
+            XmlParser.Parse(warmUpXml, ref handler);
+            first = MeasureParse(xml);
+            second = MeasureParse(xml);
+        });
+        thread.Start();
+        thread.Join();
+        return (first, second);
+    }
+
+    private static long MeasureParse(string xml)
+    {
+        var handler = new EmptyHandler();
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        XmlParser.Parse(xml, ref handler);
+        return GC.GetAllocatedBytesForCurrentThread() - allocated;
+    }
+
+    private struct EmptyHandler : IXmlReadHandler
+    {
+    }
+
+    private static void AssertSameContentAsStream(string xml, ContentSpanHandler stringHandler)
+    {
+        var streamHandler = new ContentSpanHandler(xml);
+        XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), streamHandler);
+        AssertEvents(stringHandler.Values, streamHandler.Values);
+    }
+
+    private static void AssertEvents(IEnumerable<string> expected, IEnumerable<string> actual, string? message = null)
+        => Assert.AreEqual(string.Join("\n", expected), string.Join("\n", actual), message);
+
+    /// <summary>
+    /// Records the content that the parser gives, and if the span points into the input string.
+    /// </summary>
+    private sealed class ContentSpanHandler(string input) : IXmlReadHandler
+    {
+        public List<string> Events { get; } = [];
+
+        public List<string> Values { get; } = [];
+
+        public void OnProcessingInstruction(ReadOnlySpan<char> target, ReadOnlySpan<char> data, int line, int column)
+            => Add($"PI({target})", data);
+
+        public void OnAttribute(ReadOnlySpan<char> name, ReadOnlySpan<char> value, int nameLine, int nameColumn, int valueLine, int valueColumn)
+            => Add($"Attribute({name})", value);
+
+        public void OnText(ReadOnlySpan<char> text, int line, int column)
+            => Add("Text", text);
+
+        public void OnComment(ReadOnlySpan<char> comment, int line, int column)
+            => Add("Comment", comment);
+
+        public void OnCData(ReadOnlySpan<char> cdata, int line, int column)
+            => Add("CData", cdata);
+
+        public void OnError(string message, int line, int column)
+            => Events.Add($"Error:{message}");
+
+        private void Add(string kind, ReadOnlySpan<char> content)
+        {
+            var source = content.IsEmpty || content.Overlaps(input.AsSpan()) ? "input" : "copy";
+            Events.Add($"{kind}:{content}:{source}");
+            Values.Add($"{kind}:{content}");
         }
     }
 
