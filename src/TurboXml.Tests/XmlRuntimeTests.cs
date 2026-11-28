@@ -953,7 +953,6 @@ public class XmlRuntimeTests
     public void TestStringInputLongContentCopyAllocatesContentLength()
     {
         // After a reference or a line end, the parser copies the content. The copy must not grow by doubling.
-        // Each content is longer than the one before, so that no pooled buffer of an earlier parse fits it.
         var cases = new[]
         {
             ("<a>x&amp;", "</a>"),
@@ -964,22 +963,16 @@ public class XmlRuntimeTests
             ("<a><!--x\r\n", "--></a>"),
         };
 
-        var length = 1 << 16;
+        const int length = 1_500_000;
         foreach (var (start, end) in cases)
         {
-            length = length * 2 + 1;
             var xml = start + new string('x', length) + end;
-
-            // Compile the parser code first, so that the measure has only the allocations of the parse.
-            var handler = new EmptyHandler();
-            XmlParser.Parse(start + "x" + end, ref handler);
-
-            var allocated = GC.GetAllocatedBytesForCurrentThread();
-            XmlParser.Parse(xml, ref handler);
-            allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+            var (first, second) = MeasureFirstAndSecondParse(start + "x" + end, xml);
 
             var contentBytes = (long)length * sizeof(char);
-            Assert.IsTrue(allocated < contentBytes * 5 / 4, $"{start}: the parse allocated {allocated} bytes for a content of {contentBytes} bytes.");
+            Assert.IsTrue(first < contentBytes * 2, $"{start}: the first parse allocated {first} bytes for a content of {contentBytes} bytes.");
+            // The second parse reuses the pooled buffer.
+            Assert.IsTrue(second < contentBytes / 16, $"{start}: the second parse allocated {second} bytes.");
 
             var spanHandler = new ContentSpanHandler(xml);
             XmlParser.Parse(xml, spanHandler);
@@ -989,18 +982,44 @@ public class XmlRuntimeTests
     }
 
     [TestMethod]
+    public void TestStringInputContentCopiesReuseBuffer()
+    {
+        // Each copied content is longer than the one before. The buffer grows only when a content does not fit.
+        var builder = new StringBuilder("<r>");
+        for (int i = 0; i < 50; i++)
+        {
+            builder.Append("<e>&amp;").Append('x', 100_000 + 1_000 * i).Append("</e>");
+        }
+
+        var xml = builder.Append("</r>").ToString();
+        var (first, second) = MeasureFirstAndSecondParse("<r><e>&amp;x</e></r>", xml);
+
+        const long largestContentBytes = (100_000 + 1_000 * 49 + 1) * sizeof(char);
+        Assert.IsTrue(first < largestContentBytes * 4, $"The first parse allocated {first} bytes.");
+        Assert.IsTrue(second < largestContentBytes / 16, $"The second parse allocated {second} bytes.");
+    }
+
+    [TestMethod]
     public void TestStringInputContentCopyDoesNotAllocateRestOfInput()
     {
         // The copy of a content gets a buffer for that content only, not for the rest of the input.
         const int length = 1_000_000;
         var name = new string('n', 1000);
         var run = new string('x', length);
-        foreach (var xml in new[]
+        var cases = new List<string>
         {
             $"<a>x&amp;y</a><!--{run}-->",
             // The name after the copied text grows the buffer, and the next text is long.
             $"<a>x&amp;y<{name}>{run}</{name}></a>",
-        })
+        };
+
+        // The buffer grows while the parser reads the brackets in front of the end of the CDATA section.
+        for (int count = 100; count < 140; count++)
+        {
+            cases.Add($"<a><![CDATA[\r\n{new string('x', count)}]]]]></a><!--{run}-->");
+        }
+
+        foreach (var xml in cases)
         {
             var handler = new EmptyHandler();
             XmlParser.Parse(xml.Replace(run, "x"), ref handler);
@@ -1009,8 +1028,37 @@ public class XmlRuntimeTests
             XmlParser.Parse(xml, ref handler);
             allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
 
-            Assert.IsTrue(allocated < length / 4, $"{xml[..20]}: the parse allocated {allocated} bytes.");
+            Assert.IsTrue(allocated < length / 4, $"{xml[..Math.Min(xml.Length, 60)]}: the parse allocated {allocated} bytes.");
         }
+    }
+
+    /// <summary>
+    /// Measures the allocations of two parses of <paramref name="xml"/> on a new thread. The thread cache of
+    /// <see cref="System.Buffers.ArrayPool{T}.Shared"/> of a new thread has no buffer of an earlier parse.
+    /// </summary>
+    private static (long First, long Second) MeasureFirstAndSecondParse(string warmUpXml, string xml)
+    {
+        long first = 0;
+        long second = 0;
+        var thread = new Thread(() =>
+        {
+            // Compile the parser code first, so that the measure has only the allocations of the parse.
+            var handler = new EmptyHandler();
+            XmlParser.Parse(warmUpXml, ref handler);
+            first = MeasureParse(xml);
+            second = MeasureParse(xml);
+        });
+        thread.Start();
+        thread.Join();
+        return (first, second);
+    }
+
+    private static long MeasureParse(string xml)
+    {
+        var handler = new EmptyHandler();
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        XmlParser.Parse(xml, ref handler);
+        return GC.GetAllocatedBytesForCurrentThread() - allocated;
     }
 
     private struct EmptyHandler : IXmlReadHandler
