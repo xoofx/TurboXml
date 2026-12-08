@@ -180,7 +180,7 @@ internal ref struct XmlParserInternal
                     _isInProlog = false;
                     AppendCharacter(c);
 
-                    if (!TryReadNext(out c))
+                    if (!TryReadNext(ref c))
                     {
                         goto EndOfStream;
                     }
@@ -193,7 +193,7 @@ internal ref struct XmlParserInternal
                     do
                     {
                         AppendCharacter(c);
-                        if (!TryReadNext(out c))
+                        if (!TryReadNext(ref c))
                         {
                             goto EndOfStream;
                         }
