@@ -962,6 +962,74 @@ public class XmlRuntimeTests
     }
 
     [TestMethod]
+    public void TestSpansStayValidAfterTheBufferGrows()
+    {
+        // A long value grows the buffer, which returns the previous buffer to the pool.
+        // The name of the attribute and the version of the declaration were in the previous buffer.
+        var longValue = new string('v', 300);
+        var declaration = $"<?xml version=\"1.0\" encoding=\"{longValue}\"?><e/>";
+        var attribute = $"<e payload=\"{longValue}\"/>";
+
+        // Hold the buffer that the pool keeps for this thread, so that the buffer that the parser returns
+        // is the next one that the nested parse rents.
+        var held = System.Buffers.ArrayPool<char>.Shared.Rent(128);
+        try
+        {
+            foreach (var fromStream in new[] { false, true })
+            {
+                var handler = new NestedParseHandler();
+                Parse(declaration, ref handler, fromStream);
+                Assert.AreEqual("1.0", handler.Version, $"stream: {fromStream}");
+
+                handler = new NestedParseHandler();
+                Parse(attribute, ref handler, fromStream);
+                Assert.AreEqual("payload", handler.AttributeName, $"stream: {fromStream}");
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<char>.Shared.Return(held);
+        }
+
+        static void Parse(string xml, ref NestedParseHandler handler, bool fromStream)
+        {
+            if (fromStream)
+                XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), ref handler);
+            else
+                XmlParser.Parse(xml, ref handler);
+        }
+    }
+
+    /// <summary>
+    /// Parses another document before it reads the spans of a declaration and an attribute.
+    /// </summary>
+    private struct NestedParseHandler : IXmlReadHandler
+    {
+        public string? Version;
+        public string? AttributeName;
+
+        public void OnXmlDeclaration(ReadOnlySpan<char> version, ReadOnlySpan<char> encoding, ReadOnlySpan<char> standalone, int line, int column)
+        {
+            ParseOther();
+            Version = version.ToString();
+        }
+
+        public void OnAttribute(ReadOnlySpan<char> name, ReadOnlySpan<char> value, int nameLine, int nameColumn, int valueLine, int valueColumn)
+        {
+            ParseOther();
+            AttributeName = name.ToString();
+        }
+
+        public void OnError(string message, int line, int column) => Assert.Fail(message);
+
+        private static void ParseOther()
+        {
+            var handler = new XmlReadPrintHandler() { Writer = TextWriter.Null };
+            XmlParser.Parse($"<{new string('z', 100)}/>", ref handler);
+        }
+    }
+
+    [TestMethod]
     public void TestDefaultError()
     {
         var handler = new EmptyReadHandler();
