@@ -946,6 +946,39 @@ public class XmlRuntimeTests
             """);
     }
 
+    [TestMethod]
+    public void TestEndOfStreamAfterCarriageReturnInMarkup()
+    {
+        AssertParsePrint("<a\r", new XmlParserOptions(), """
+            BeginTag(1:2): a
+            Error(2:1): Invalid end of XML stream
+            """);
+
+        // The input ends right after a line end inside each construct: \r reports the same events and error as \n.
+        var dtd = new XmlParserOptions { IgnoreDtd = true };
+        var cases = new (string Xml, XmlParserOptions Options)[]
+        {
+            ("<a", new XmlParserOptions()),
+            ("<a b=\"x", new XmlParserOptions()),
+            ("<a><![CDATA[x", new XmlParserOptions()),
+            ("<a><!--x", new XmlParserOptions()),
+            ("<a><?pi x", new XmlParserOptions()),
+            ("<!DOCTYPE a SYSTEM \"x", dtd),
+            ("<!DOCTYPE a [", dtd),
+            ("<!DOCTYPE a [<!ELEMENT a", dtd),
+            ("<!DOCTYPE a [<!--x", dtd),
+        };
+
+        foreach (var (xml, options) in cases)
+        {
+            var handler = new XmlReadPrintHandler() { Writer = new StringWriter() };
+            XmlParser.Parse(xml + "\n", ref handler, options);
+            var expecting = handler.Writer.ToString()!;
+            StringAssert.Contains(expecting, "Error(2:1)", xml);
+            AssertParsePrint(xml + "\r", options, expecting);
+        }
+    }
+
     /// <summary>
     /// Checks the events of <paramref name="xml"/> from a string, a stream, and a stream that returns one byte per read.
     /// </summary>

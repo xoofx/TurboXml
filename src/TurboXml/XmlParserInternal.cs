@@ -527,12 +527,12 @@ internal ref struct XmlParserInternal
                 case '\r':
                     AppendCharacter(' ');
 
+                    _line++;
+                    _column = -1;
                     c = ReadNext();
 
-                    _line++;
                     if (c != '\n')
                     {
-                        _column = 0;
                         goto ProcessNextChar;
                     }
                     else
@@ -714,13 +714,13 @@ internal ref struct XmlParserInternal
                     hasSpaces = true;
                     break;
                 case '\r':
+                    _line++;
+                    _column = -1;
                     c = ReadNext();
                     hasSpaces = true;
 
-                    _line++;
                     if (c != '\n')
                     {
-                        _column = 0;
                         goto NextCharacter;
                     }
                     else
@@ -896,15 +896,15 @@ internal ref struct XmlParserInternal
                     _column = -1;
                     break;
                 case '\r':
-                    c = ReadNext();
                     _line++;
+                    _column = -1;
+                    c = ReadNext();
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessCharacter;
                     }
 
@@ -975,15 +975,15 @@ internal ref struct XmlParserInternal
                     _column = -1;
                     break;
                 case '\r':
-                    c = ReadNext();
                     _line++;
+                    _column = -1;
+                    c = ReadNext();
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessCharacter;
                     }
 
@@ -1026,15 +1026,15 @@ internal ref struct XmlParserInternal
                     _column = -1;
                     break;
                 case '\r':
-                    c = ReadNext();
                     _line++;
+                    _column = -1;
+                    c = ReadNext();
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessCharacter;
                     }
 
@@ -1087,15 +1087,15 @@ internal ref struct XmlParserInternal
                     _column = -1;
                     break;
                 case '\r':
-                    c = ReadNext();
                     _line++;
+                    _column = -1;
+                    c = ReadNext();
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessCharacter;
                     }
 
@@ -1217,16 +1217,16 @@ internal ref struct XmlParserInternal
                 case '\r':
                     // As per the XML spec, we need to normalize \r and \r\n to \n
                     AppendCharacter('\n');
+                    _line++;
+                    _column = -1;
                     c = ReadNext();
 
-                    _line++;
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessNextChar;
                     }
 
@@ -1315,16 +1315,16 @@ internal ref struct XmlParserInternal
                 case '\r':
                     // As per the XML spec, we need to normalize \r and \r\n to \n
                     AppendCharacter('\n');
+                    _line++;
+                    _column = -1;
                     c = ReadNext();
 
-                    _line++;
                     if (c == '\n')
                     {
                         _column = -1;
                     }
                     else
                     {
-                        _column = 0;
                         goto ProcessNextChar;
                     }
 
@@ -1441,10 +1441,11 @@ internal ref struct XmlParserInternal
 
                     break;
                 case '\r':
+                    _line++;
+                    _column = -1;
                     if (!TryReadNext(ref c))
                         ThrowInvalidXml(XmlThrow.InvalidEndOfXMLStream);
 
-                    _line++;
                     if (c == '\n')
                     {
                         _column = -1;
@@ -1456,7 +1457,6 @@ internal ref struct XmlParserInternal
                     }
                     else
                     {
-                        _column = 0;
                         if (reportInstruction)
                             AppendCharacter('\r');
 
