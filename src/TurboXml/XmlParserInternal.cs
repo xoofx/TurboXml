@@ -421,7 +421,7 @@ internal ref struct XmlParserInternal
             ThrowInvalidXml(XmlThrow.InvalidAttributeName);
 
         // We don't clear the buffer after parsing the attribute name as we are going to use it for the attribute value
-        var attributeName = GetTextSpan();
+        var nameLength = _length - _lastNameStackIndex;
 
         SkipSpaces(ref c);
         if (c != '=')
@@ -434,6 +434,8 @@ internal ref struct XmlParserInternal
         int valueColumn = _column;
         var attributeValue = ParseAttributeValue(c);
 
+        // Take the name after the value: a long value can grow the buffer and return the previous one to the pool
+        var attributeName = new ReadOnlySpan<char>(_buffer, _lastNameStackIndex, nameLength);
         _handler.OnAttribute(attributeName, attributeValue, nameLine, nameColumn, valueLine, valueColumn);
         ClearCharacterBuffer();
     }
@@ -1518,11 +1520,13 @@ internal ref struct XmlParserInternal
         c = ReadNext();
         SkipSpaces(ref c);
         var version = ParseAttributeValue(c);
+        var versionBuffer = _buffer;
 
         c = ReadNext();
         var hasSpaces = SkipSpaces(ref c);
 
         ReadOnlySpan<char> encoding = ReadOnlySpan<char>.Empty;
+        var encodingBuffer = _buffer;
 
         // Parse Encoding
         if (c == 'e')
@@ -1544,6 +1548,7 @@ internal ref struct XmlParserInternal
             c = ReadNext();
             SkipSpaces(ref c);
             encoding = ParseAttributeValue(c);
+            encodingBuffer = _buffer;
 
             c = ReadNext();
             hasSpaces = SkipSpaces(ref c);
@@ -1581,8 +1586,25 @@ internal ref struct XmlParserInternal
         if (c != '>')
             ThrowInvalidXml(XmlThrow.InvalidCharacterFoundExpectingQuestionGreaterThan);
 
+        // The next values can have grown the buffer and returned the previous one to the pool
+        version = InCurrentBuffer(version, versionBuffer);
+        encoding = InCurrentBuffer(encoding, encodingBuffer);
         _handler.OnXmlDeclaration(version, encoding, standalone, startLine, startColumn);
         ClearCharacterBuffer();
+    }
+
+    /// <summary>
+    /// Gets <paramref name="span"/> from the current buffer if it is in <paramref name="previousBuffer"/>, a buffer that a resize replaced.
+    /// A resize keeps the characters at the same positions.
+    /// </summary>
+    private ReadOnlySpan<char> InCurrentBuffer(ReadOnlySpan<char> span, char[] previousBuffer)
+    {
+        if (!ReferenceEquals(previousBuffer, _buffer) && span.Overlaps(previousBuffer, out var offset))
+        {
+            return new ReadOnlySpan<char>(_buffer, offset, span.Length);
+        }
+
+        return span;
     }
 
     private bool HasElementsInStack => _lastNameStackIndex > 0;
