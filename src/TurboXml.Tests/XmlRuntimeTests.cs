@@ -773,6 +773,149 @@ public class XmlRuntimeTests
     }
 
     [TestMethod]
+    public void TestRejectFragments()
+    {
+        var options = new XmlParserOptions { RejectFragments = true };
+        var cases = new (string Xml, string Expecting)[]
+        {
+            ("<a/><b/>", """
+                BeginTag(1:2): a
+                EndTagEmpty
+                Error(1:6): Invalid begin tag. A document has only one root element
+                """),
+            ("", "Error(1:1): Invalid document. Expecting a root element"),
+            ("<!--c--> \n", """
+                Comment(1:5): c
+                Content(1:9):  \n
+                Error(2:1): Invalid document. Expecting a root element
+                """),
+            ("\r", """
+                Content(1:1): \n
+                Error(2:1): Invalid document. Expecting a root element
+                """),
+            ("x<a/>", "Error(1:1): Invalid text outside the root element. Only whitespace is allowed"),
+            ("<a/> x", """
+                BeginTag(1:2): a
+                EndTagEmpty
+                Error(1:6): Invalid text outside the root element. Only whitespace is allowed
+                """),
+            ("<a/>\r\n  x", """
+                BeginTag(1:2): a
+                EndTagEmpty
+                Error(2:3): Invalid text outside the root element. Only whitespace is allowed
+                """),
+            ("<a/>x\r", """
+                BeginTag(1:2): a
+                EndTagEmpty
+                Error(1:5): Invalid text outside the root element. Only whitespace is allowed
+                """),
+            ("<a/>&#32;", """
+                BeginTag(1:2): a
+                EndTagEmpty
+                Error(1:5): Invalid text outside the root element. Only whitespace is allowed
+                """),
+            ("<a/> \n&amp;", """
+                BeginTag(1:2): a
+                EndTagEmpty
+                Content(1:5):  \n
+                Error(2:1): Invalid text outside the root element. Only whitespace is allowed
+                """),
+            ("<a/>x\r\n&amp;", """
+                BeginTag(1:2): a
+                EndTagEmpty
+                Error(1:5): Invalid text outside the root element. Only whitespace is allowed
+                """),
+            ("<a/><![CDATA[x]]>", """
+                BeginTag(1:2): a
+                EndTagEmpty
+                Error(1:5): Invalid text outside the root element. Only whitespace is allowed
+                """),
+            ("<?xml version=\"1.0\"?>\n<!--c--><a><b/>x<![CDATA[y]]>&amp;</a>\n<!--d--><?pi?>\n", """
+                XmlDeclaration(1:2): version="1.0" encoding="" standalone=""
+                Content(1:22): \n
+                Comment(2:5): c
+                BeginTag(2:10): a
+                BeginTag(2:13): b
+                EndTagEmpty
+                Content(2:16): x
+                CData(2:26): y
+                Content(2:30): &
+                EndTag(2:37): a
+                Content(2:39): \n
+                Comment(3:5): d
+                Content(3:15): \n
+                """),
+        };
+
+        foreach (var (xml, expecting) in cases)
+        {
+            AssertParsePrint(xml, options, expecting);
+        }
+    }
+
+    [TestMethod]
+    public void TestRejectFragmentsWithIgnoredDocumentTypeDeclaration()
+    {
+        var options = new XmlParserOptions { RejectFragments = true, IgnoreDtd = true };
+        AssertParsePrint("<!DOCTYPE a>\n<a/>", options, """
+            Content(1:13): \n
+            BeginTag(2:2): a
+            EndTagEmpty
+            """);
+        AssertParsePrint("<!DOCTYPE a>", options, "Error(1:13): Invalid document. Expecting a root element");
+        AssertParsePrint("<a/><!DOCTYPE a>", options, """
+            BeginTag(1:2): a
+            EndTagEmpty
+            Error(1:7): Invalid document type declaration
+            """);
+    }
+
+    [TestMethod]
+    public void TestFragmentsAreAcceptedByDefault()
+    {
+        var handler = new XmlReadPrintHandler() { Writer = new StringWriter() };
+        XmlParser.Parse("x<a/><b/>", ref handler);
+        var expecting = """
+                        Content(1:1): x
+                        BeginTag(1:3): a
+                        EndTagEmpty
+                        BeginTag(1:7): b
+                        EndTagEmpty
+                        """;
+        Assert.AreEqual(NormalizeNewLines(expecting), NormalizeNewLines(handler.Writer.ToString()!));
+    }
+
+    [TestMethod]
+    public void TestEndOfStreamAfterCarriageReturn()
+    {
+        AssertParsePrint("<a>x\r", new XmlParserOptions(), """
+            BeginTag(1:2): a
+            Content(1:4): x\n
+            Error(2:1): Invalid tag a not closed at the end of the document.
+            """);
+        AssertParsePrint("<a/>\r", new XmlParserOptions(), """
+            BeginTag(1:2): a
+            EndTagEmpty
+            Content(1:5): \n
+            """);
+    }
+
+    /// <summary>
+    /// Checks the events of <paramref name="xml"/> from a string, a stream, and a stream that returns one byte per read.
+    /// </summary>
+    private static void AssertParsePrint(string xml, XmlParserOptions options, string expecting)
+    {
+        expecting = NormalizeNewLines(expecting);
+        var handler = new XmlReadPrintHandler() { Writer = new StringWriter() };
+        XmlParser.Parse(xml, ref handler, options);
+        Assert.AreEqual(expecting, NormalizeNewLines(handler.Writer.ToString()!), xml);
+
+        var bytes = Encoding.UTF8.GetBytes(xml);
+        Assert.AreEqual(expecting, ParsePrint(new MemoryStream(bytes), options), $"stream: {xml}");
+        Assert.AreEqual(expecting, ParsePrint(new OneByteReadStream(bytes), options), $"one byte per read: {xml}");
+    }
+
+    [TestMethod]
     public void TestDefaultError()
     {
         var handler = new EmptyReadHandler();
