@@ -132,8 +132,9 @@ internal ref struct XmlParserInternal
                         }
                         else if (c == '[')
                         {
+                            // Report the section at its '<', two characters before the '['
                             if (_rejectFragments && !HasElementsInStack)
-                                ThrowInvalidXml(XmlThrow.InvalidTextOutsideRootElement);
+                                XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidTextOutsideRootElement, _line, _column - 2);
 
                             _isInProlog = false;
                             ParseCData();
@@ -165,7 +166,7 @@ internal ref struct XmlParserInternal
                 case '&':
                     // [27] Misc ::= Comment | PI | S, so a reference is not allowed outside the root element
                     if (_rejectFragments && !HasElementsInStack)
-                        ThrowInvalidXml(XmlThrow.InvalidTextOutsideRootElement);
+                        ThrowReferenceOutsideRootElement();
 
                     _xmlParsingBody = true;
                     _isInProlog = false;
@@ -1704,11 +1705,41 @@ internal ref struct XmlParserInternal
 
             // [27] Misc ::= Comment | PI | S, so only whitespace is allowed outside the root element
             if (_rejectFragments && !HasElementsInStack && text.ContainsAnyExcept(" \t\r\n"))
-                XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidTextOutsideRootElement, _contentLine, _contentColumn);
+                ThrowTextOutsideRootElement(text);
 
             _handler.OnText(text, _contentLine, _contentColumn);
             _length = lastNameStackIndex;
         }
+    }
+
+    /// <summary>
+    /// Reports the first character of <paramref name="text"/>, a text outside the root element, that is not whitespace.
+    /// </summary>
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowTextOutsideRootElement(ReadOnlySpan<char> text)
+    {
+        // Line ends of the text are normalized to \n, and only whitespace comes before the reported character,
+        // so each character before it on its line is one column.
+        var index = text.IndexOfAnyExcept(" \t\r\n");
+        var before = text.Slice(0, index);
+        var lineCount = before.Count('\n');
+        var line = _contentLine + lineCount;
+        var column = lineCount == 0 ? _contentColumn + index : index - (before.LastIndexOf('\n') + 1);
+        XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidTextOutsideRootElement, line, column);
+    }
+
+    /// <summary>
+    /// Reports a reference outside the root element, after the text before it, which can have an error of its own.
+    /// </summary>
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowReferenceOutsideRootElement()
+    {
+        var line = _line;
+        var column = _column;
+        FlushCharacterBuffer();
+        XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidTextOutsideRootElement, line, column);
     }
 
     [DoesNotReturn]
