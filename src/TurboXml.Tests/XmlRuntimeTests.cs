@@ -605,6 +605,28 @@ public class XmlRuntimeTests
     }
 
     [TestMethod]
+    public void TestLongTextGrowsBuffer()
+    {
+        // Text only goes through the 128-bit appends, which grow the first buffer of the parser
+        var text = new string('x', 256);
+        AssertParsePrint($"<a>{text}</a>", new XmlParserOptions(), $"""
+            BeginTag(1:2): a
+            Content(1:4): {text}
+            EndTag(1:262): a
+            """);
+    }
+
+    [TestMethod]
+    public void TestSurrogateCharacterReferenceAtEndOfInput()
+    {
+        // The reference is reported as an invalid character before the missing semicolon
+        AssertParsePrint("<a>&#xD800", new XmlParserOptions(), """
+            BeginTag(1:2): a
+            Error(1:5): Invalid character found
+            """);
+    }
+
+    [TestMethod]
     public void TestInvalidCharacterInContent()
     {
         var handler = new XmlReadPrintHandler() { Writer = new StringWriter() };

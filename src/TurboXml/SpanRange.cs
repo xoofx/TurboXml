@@ -13,6 +13,7 @@ internal static class SpanRange
 {
     /// <summary>
     /// Tests if <paramref name="count"/> elements from <paramref name="start"/> fit in <paramref name="length"/> elements.
+    /// <paramref name="length"/> must not be negative, as the length of an array or a span.
     /// </summary>
     /// <remarks>
     /// This is the comparison that <c>AsSpan(start, count)</c> makes in a 64-bit process before it throws. When
