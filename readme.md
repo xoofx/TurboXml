@@ -65,6 +65,7 @@ In general, the advantages of `TurboXml` over `System.Xml.XmlReader`:
 
 - It should be slightly faster - from 10% to 30% - or more, specially if tag names, attributes or even content are bigger than 8 consecutive characters by using SIMD instructions.
 - It will make almost **zero allocations** - apart for the internal buffers used to pass data as `ReadOnlySpan<char>` back the the XML Handler.
+  - When parsing a `string` with SIMD, TurboXml can pass long text, CDATA sections, comments and attribute values as slices of the input instead of growing the buffer. Content that needs reference expansion or whitespace normalization is still copied.
 
 ### Stream Results
 

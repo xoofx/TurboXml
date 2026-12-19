@@ -1049,8 +1049,23 @@ public class XmlRuntimeTests
         }
     }
 
+    [TestMethod]
+    public void TestDeclarationEncodingStaysValidAfterSlicedVersion()
+    {
+        // With the version in the input, the encoding fits in the buffer but the standalone name does not.
+        var version = "1." + new string('0', 2 * MinSliceLength);
+        var encoding = new string('x', MinSliceLength - "encoding".Length);
+        var xml = $"<?xml version=\"{version}\" encoding=\"{encoding}\" standalone=\"yes\"?><e/>";
+        var expected = $"""
+                        XmlDeclaration(version="{version}", encoding="{encoding}", standalone="yes")
+                        BeginTag(e)
+                        EndTagEmpty
+                        """;
+        Assert.AreEqual(NormalizeNewLines(expected), ParseEvents(xml));
+    }
+
     /// <summary>
-    /// Parses another document before it reads the spans of a declaration and an attribute.
+    /// Parses another document before it reads the spans of a declaration, a tag or an attribute.
     /// </summary>
     private struct NestedParseHandler : IXmlReadHandler
     {
@@ -1085,6 +1100,299 @@ public class XmlRuntimeTests
             var handler = new XmlReadPrintHandler() { Writer = TextWriter.Null };
             XmlParser.Parse($"<{new string('z', nameLength)}/>", ref handler);
         }
+    }
+
+    /// <summary>
+    /// A content of a string input of twice this length does not fit in the buffer of the parser, which does not grow for it
+    /// when the content is a text, a CDATA section, a comment or an attribute value.
+    /// </summary>
+    private const int MinSliceLength = XmlParserInternal<SliceHandler, StringCharProvider>.MinSliceLength;
+
+    [TestMethod]
+    public void TestStringInputLongContentIsSliceOfInput()
+    {
+        var run = new string('t', 3 * MinSliceLength);
+        var xml = $"<!--{run}--><root a=\"{run}\" b='{run}'>{run}<![CDATA[{run}]]></root>{run}<?pi {run}?>";
+        var handler = new SliceHandler(xml);
+        XmlParser.Parse(xml, handler);
+
+        // The data of a processing instruction is always in the buffer
+        AssertSources(["Comment:input", "Attribute:input", "Attribute:input", "Text:input", "CData:input", "Text:input", "PI:copy"], handler);
+        AssertSameEventsAsStream(xml, handler);
+    }
+
+    [TestMethod]
+    // A character that the parser takes alone, and that is the same in the input, keeps the slice
+    [DataRow("<root>{0}\n{0}\U0001F600{0}]{0}</root>", "Text:input")]
+    [DataRow("<root a=\"{0}\U0001F600{0}'{0}\"/>", "Attribute:input")]
+    [DataRow("<root><![CDATA[{0}]]{0}]{0}\n{0}]]]></root>", "CData:input")]
+    [DataRow("<!--{0}-{0}\n{0}--><root/>", "Comment:input")]
+    [DataRow("<?pi {0}?{0}\r\n{0}\r{0}??><root/>", "PI:copy")]
+    // The parser reads an attribute value one character at a time after the first character that it takes alone,
+    // and a slice starts with characters that it reads together
+    [DataRow("<root a=\"\U0001F600{0}\"/>", "Attribute:copy")]
+    // A reference or a normalized line end changes the content
+    [DataRow("<root>{0}&amp;{0}</root>", "Text:copy")]
+    [DataRow("<root>{0}&#x41;{0}</root>", "Text:copy")]
+    [DataRow("<root>{0}&#x1F600;{0}</root>", "Text:copy")]
+    [DataRow("<root>{0}\r\n{0}</root>", "Text:copy")]
+    [DataRow("<root>{0}\r{0}</root>", "Text:copy")]
+    [DataRow("<root/>{0}&lt;{0}", "Text:copy")]
+    [DataRow("<root a=\"{0}&quot;{0}\"/>", "Attribute:copy")]
+    [DataRow("<root a='{0}\n{0}'/>", "Attribute:copy")]
+    [DataRow("<root a='{0}\t{0}'/>", "Attribute:copy")]
+    [DataRow("<root><![CDATA[{0}\r\n{0}]]></root>", "CData:copy")]
+    [DataRow("<!--{0}\r{0}--><root/>", "Comment:copy")]
+    // Also when the decoded character is the same as the first character of the reference, and the content ends there
+    [DataRow("<root>{0}&amp;</root>", "Text:copy")]
+    [DataRow("<root>{0}&#38;</root>", "Text:copy")]
+    public void TestStringInputLongContentChangesToCopy(string format, string expected)
+    {
+        var xml = string.Format(format, new string('x', 2 * MinSliceLength));
+        var handler = new SliceHandler(xml);
+        XmlParser.Parse(xml, handler);
+        AssertSources([expected], handler);
+        AssertSameEventsAsStream(xml, handler);
+    }
+
+    /// <summary>
+    /// Content that the parser changes, that it takes one character at a time, or that ends a content, also with an error.
+    /// </summary>
+    private static readonly string[] ContentParts =
+    [
+        "", "\n", "\r", "\r\n", "\t", "&amp;", "&#38;", "&lt;", "&#x41;", "&#x1F600;", "\U0001F600", "\u00E9",
+        "]", "]]", "]]]", "]]>", "-", "--", "?", "??", "?>", "'", "\"", "&", "<", "\uFFFF",
+    ];
+
+    [TestMethod]
+    public void TestStringInputContentAroundBufferLimit()
+    {
+        // Each part comes before, at and after the place where the buffer is full
+        var parts = ContentParts;
+
+        // The buffer has a power of two as length. It is full with a content that is long enough to become a slice
+        // when its length is twice the minimum length of a slice.
+        const int bufferLength = 2 * MinSliceLength;
+        string[] documents =
+        [
+            "{0}<a/>", "<a/>{0}", "<a>{0}</a>", "<abc><de f='1'>{0}</de></abc>", "<a b=\"{0}\"/>", "<a bcd='{0}'/>",
+            "<a><![CDATA[{0}]]></a>", "<a><!--{0}--></a>", "<?pi {0}?><a/>", "<?xml version=\"1.0\" encoding=\"{0}\"?><a/>",
+        ];
+
+        var middle = new string('y', 40);
+        foreach (var document in documents)
+        {
+            foreach (var part in parts)
+            {
+                for (var start = bufferLength - 48; start <= bufferLength + 4; start++)
+                {
+                    // A surrogate pair at the start moves the vectors that the parser reads
+                    var lead = start % 2 == 0 ? "" : "\U0001F600";
+                    var xml = string.Format(document, $"{lead}{new string('x', start)}{part}{middle}{part}zzzz");
+                    var handler = new SliceHandler(xml);
+                    XmlParser.Parse(xml, handler);
+                    AssertSameEventsAsStream(xml, handler, $"{document} with {part.Length} characters after {start}");
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    public void TestStringInputLongNamesAndLongContent()
+    {
+        // A name is always in the buffer, also when it is the same as the content before it, which was a slice of the input.
+        // The parser reads the name of the second character one character at a time.
+        foreach (var c in new[] { 'c', '\u00E9' })
+        {
+            // The buffer grows for a name, so each content is longer than the buffer after the names
+            var run = new string(c, 10 * MinSliceLength);
+            var name = new string(c, 3 * MinSliceLength);
+            var xml = $"<a b=\"{run}\" {name}=\"{run}\">{run}<{name} {name}='{run}'>{run}</{name}>{run}<?{name} {run}?></a>";
+            var handler = new SliceHandler(xml);
+            XmlParser.Parse(xml, handler);
+
+            AssertSources(["Attribute:input", "Attribute:input", "Text:input", "Attribute:input", "Text:input", "Text:input", "PI:copy"], handler);
+            AssertSameEventsAsStream(xml, handler);
+        }
+    }
+
+    [TestMethod]
+    public void TestStringInputRandomLongContents()
+    {
+        string[] formats = ["{0}", "<e a=\"{0}\" b='{0}'>", "</e>", "<![CDATA[{0}]]>", "<!--{0}-->", "<?pi {0}?>"];
+        var random = new Random(19);
+        var builder = new StringBuilder();
+        for (var i = 0; i < 400; i++)
+        {
+            builder.Clear().Append("<r>");
+            var count = random.Next(1, 10);
+            for (var j = 0; j < count; j++)
+            {
+                // A content is one to three runs, mostly with no part between them, of a length near the lengths where the parser decides
+                var content = new StringBuilder();
+                for (var k = random.Next(1, 4); k > 0; k--)
+                {
+                    var length = random.Next(5) switch
+                    {
+                        0 => random.Next(20),
+                        1 => MinSliceLength + random.Next(-20, 20),
+                        2 => 2 * MinSliceLength + random.Next(-20, 20),
+                        3 => random.Next(6 * MinSliceLength),
+                        _ => random.Next(200),
+                    };
+                    content.Append((char)('a' + random.Next(26)), length);
+                    content.Append(random.Next(3) == 0 ? ContentParts[random.Next(ContentParts.Length)] : "");
+                }
+
+                builder.Append(formats[random.Next(formats.Length)].Replace("{0}", content.ToString()));
+            }
+
+            var xml = builder.Append("</r>").ToString();
+            var handler = new SliceHandler(xml);
+            XmlParser.Parse(xml, handler);
+            AssertSameEventsAsStream(xml, handler, $"Document {i}");
+        }
+    }
+
+    [TestMethod]
+    public void TestStringInputShortContentInDeepElements()
+    {
+        // The names of the open elements fill the buffer. It grows for a short content, and a long content is still a slice.
+        var names = Enumerable.Range(0, 50).Select(i => new string((char)('a' + i % 26), 1000)).ToArray();
+        var shortRun = new string('s', 200);
+        var longRun = new string('l', 4 * MinSliceLength);
+        var xml = string.Concat(names.Select(name => $"<{name} a='{shortRun}'>{shortRun}"))
+                  + $"<e a='{longRun}'>{longRun}</e>{shortRun}"
+                  + string.Concat(names.Reverse().Select(name => $"</{name}>"));
+        var handler = new SliceHandler(xml);
+        XmlParser.Parse(xml, handler);
+
+        Assert.AreEqual(103, handler.Sources.Count);
+        AssertSources(["Attribute:input", "Text:input"], handler, handler.Sources.Skip(100).Take(2));
+        Assert.IsFalse(handler.Sources.Take(100).Append(handler.Sources[102]).Any(source => source.EndsWith(":input", StringComparison.Ordinal)));
+        AssertSameEventsAsStream(xml, handler);
+    }
+
+    [TestMethod]
+    public void TestStringInputLongTextOutsideRootElement()
+    {
+        var spaces = new string(' ', 2 * MinSliceLength);
+        var options = new XmlParserOptions { RejectFragments = true };
+        foreach (var xml in new[] { $"<a/>{spaces}\n{spaces}", $"<a/>{spaces}\n{spaces}x", $"{spaces}\n {spaces}x<a/>", $"<a/>{spaces}&amp;" })
+        {
+            var handler = new SliceHandler(xml);
+            XmlParser.Parse(xml, handler, options);
+
+            var streamHandler = new SliceHandler(xml);
+            XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), streamHandler, options);
+            AssertLines(streamHandler.Events, handler.Events);
+        }
+    }
+
+    [TestMethod]
+    public void TestStringInputLongContentDoesNotGrowBuffer()
+    {
+        if (!Vector128.IsHardwareAccelerated)
+        {
+            Assert.Inconclusive("A slice of the input starts with characters that the parser reads together.");
+        }
+
+        const int length = 2_000_000;
+        var run = new string('x', length);
+        foreach (var format in new[] { "<a>{0}</a>", "<a b=\"{0}\"/>", "<a><![CDATA[{0}]]></a>", "<a><!--{0}--></a>" })
+        {
+            var xml = string.Format(format, run);
+
+            // Compile the parser code first, so that the measure has only the allocations of the parse
+            var handler = new SkipHandler();
+            XmlParser.Parse(string.Format(format, "x"), ref handler);
+
+            var allocated = GC.GetAllocatedBytesForCurrentThread();
+            XmlParser.Parse(xml, ref handler);
+            allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+
+            // The buffer does not grow for the content: the pool gives at most the buffers up to twice the minimum length of a slice
+            Assert.IsTrue(allocated < 16L * MinSliceLength * sizeof(char), $"{format}: the parse allocated {allocated} bytes for a content of {(long)length * sizeof(char)} bytes.");
+        }
+    }
+
+    private static void AssertSameEventsAsStream(string xml, SliceHandler stringHandler, string? message = null)
+    {
+        var streamHandler = new SliceHandler(xml);
+        XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), streamHandler);
+        AssertLines(streamHandler.Events, stringHandler.Events, message);
+    }
+
+    /// <summary>
+    /// Checks which contents point into the input string. A slice of the input starts with characters that the parser
+    /// reads together, so without hardware acceleration each content is in the buffer.
+    /// </summary>
+    private static void AssertSources(string[] expected, SliceHandler handler, IEnumerable<string>? actual = null)
+    {
+        if (!Vector128.IsHardwareAccelerated)
+        {
+            expected = expected.Select(source => source.Replace(":input", ":copy")).ToArray();
+        }
+
+        AssertLines(expected, actual ?? handler.Sources);
+    }
+
+    private static void AssertLines(IEnumerable<string> expected, IEnumerable<string> actual, string? message = null)
+        => Assert.AreEqual(string.Join("\n", expected), string.Join("\n", actual), message);
+
+    private struct SkipHandler : IXmlReadHandler
+    {
+    }
+
+    /// <summary>
+    /// Records the events of a parse with the length and a hash of each content, and if the content points into the input string.
+    /// </summary>
+    private sealed class SliceHandler(string input) : IXmlReadHandler
+    {
+        public List<string> Events { get; } = [];
+
+        public List<string> Sources { get; } = [];
+
+        public void OnXmlDeclaration(ReadOnlySpan<char> version, ReadOnlySpan<char> encoding, ReadOnlySpan<char> standalone, int line, int column)
+        {
+            Events.Add($"XmlDeclaration({line}:{column}) {version} {Describe(encoding)} {standalone}");
+        }
+
+        public void OnBeginTag(ReadOnlySpan<char> name, int line, int column)
+            => Events.Add($"BeginTag({line}:{column}) {Describe(name)}");
+
+        public void OnEndTagEmpty()
+            => Events.Add("EndTagEmpty");
+
+        public void OnEndTag(ReadOnlySpan<char> name, int line, int column)
+            => Events.Add($"EndTag({line}:{column}) {Describe(name)}");
+
+        public void OnProcessingInstruction(ReadOnlySpan<char> target, ReadOnlySpan<char> data, int line, int column)
+            => Add("PI", $"({line}:{column}) {Describe(target)}", data);
+
+        public void OnAttribute(ReadOnlySpan<char> name, ReadOnlySpan<char> value, int nameLine, int nameColumn, int valueLine, int valueColumn)
+            => Add("Attribute", $"({nameLine}:{nameColumn})-({valueLine}:{valueColumn}) {Describe(name)}", value);
+
+        public void OnText(ReadOnlySpan<char> text, int line, int column)
+            => Add("Text", $"({line}:{column})", text);
+
+        public void OnComment(ReadOnlySpan<char> comment, int line, int column)
+            => Add("Comment", $"({line}:{column})", comment);
+
+        public void OnCData(ReadOnlySpan<char> cdata, int line, int column)
+            => Add("CData", $"({line}:{column})", cdata);
+
+        public void OnError(string message, int line, int column)
+            => Events.Add($"Error({line}:{column}) {message}");
+
+        private void Add(string kind, string position, ReadOnlySpan<char> content)
+        {
+            Events.Add($"{kind}{position} {Describe(content)}");
+            Sources.Add($"{kind}:{(content.Overlaps(input.AsSpan()) ? "input" : "copy")}");
+        }
+
+        private static string Describe(ReadOnlySpan<char> content)
+            => content.Length <= 16 ? content.ToString() : $"{content.Length} characters with the hash {string.GetHashCode(content)}";
     }
 
     [TestMethod]
