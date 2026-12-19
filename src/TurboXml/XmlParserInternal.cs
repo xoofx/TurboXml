@@ -317,11 +317,12 @@ internal ref struct XmlParserInternal
             _hasRootElement = true;
         }
 
-        var name = GetTextSpan(startNameIndex);
-        AppendInt(name.Length);
+        // Appending the length can grow the buffer and return the previous one to the pool: take the name afterwards
+        var nameLength = _length - startNameIndex;
+        AppendInt(nameLength);
         _lastNameStackIndex = _length;
 
-        _handler.OnBeginTag(name, line, column);
+        _handler.OnBeginTag(_buffer.AsSpan(startNameIndex, nameLength), line, column);
 
         while (true)
         {
@@ -1599,7 +1600,7 @@ internal ref struct XmlParserInternal
     /// </summary>
     private ReadOnlySpan<char> InCurrentBuffer(ReadOnlySpan<char> span, char[] previousBuffer)
     {
-        if (!ReferenceEquals(previousBuffer, _buffer) && span.Overlaps(previousBuffer, out var offset))
+        if (!ReferenceEquals(previousBuffer, _buffer) && previousBuffer.AsSpan().Overlaps(span, out var offset))
         {
             return new ReadOnlySpan<char>(_buffer, offset, span.Length);
         }

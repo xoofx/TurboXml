@@ -1003,6 +1003,13 @@ public class XmlRuntimeTests
         var declaration = $"<?xml version=\"1.0\" encoding=\"{longValue}\"?><e/>";
         var attribute = $"<e payload=\"{longValue}\"/>";
 
+        // The encoding fills the first buffer (128 characters) with the version and its name, so the name of standalone
+        // grows the buffer. A name of 127 characters fits in the first buffer, but not with its length after it.
+        var encoding = new string('x', 128 - "1.0".Length - "encoding".Length - "stand".Length);
+        var standalone = $"<?xml version=\"1.0\" encoding=\"{encoding}\" standalone=\"yes\"?><e/>";
+        var tagName = new string('n', 127);
+        var tag = $"<{tagName}/>";
+
         // Hold the buffer that the pool keeps for this thread, so that the buffer that the parser returns
         // is the next one that the nested parse rents.
         var held = System.Buffers.ArrayPool<char>.Shared.Rent(128);
@@ -1017,6 +1024,15 @@ public class XmlRuntimeTests
                 handler = new NestedParseHandler();
                 Parse(attribute, ref handler, fromStream);
                 Assert.AreEqual("payload", handler.AttributeName, $"stream: {fromStream}");
+
+                handler = new NestedParseHandler();
+                Parse(standalone, ref handler, fromStream);
+                Assert.AreEqual("1.0", handler.Version, $"stream: {fromStream}");
+                Assert.AreEqual(encoding, handler.Encoding, $"stream: {fromStream}");
+
+                handler = new NestedParseHandler();
+                Parse(tag, ref handler, fromStream);
+                Assert.AreEqual(tagName, handler.BeginTagName, $"stream: {fromStream}");
             }
         }
         finally
@@ -1039,12 +1055,21 @@ public class XmlRuntimeTests
     private struct NestedParseHandler : IXmlReadHandler
     {
         public string? Version;
+        public string? Encoding;
+        public string? BeginTagName;
         public string? AttributeName;
+
+        public void OnBeginTag(ReadOnlySpan<char> name, int line, int column)
+        {
+            ParseOther(name.Length);
+            BeginTagName = name.ToString();
+        }
 
         public void OnXmlDeclaration(ReadOnlySpan<char> version, ReadOnlySpan<char> encoding, ReadOnlySpan<char> standalone, int line, int column)
         {
             ParseOther();
             Version = version.ToString();
+            Encoding = encoding.ToString();
         }
 
         public void OnAttribute(ReadOnlySpan<char> name, ReadOnlySpan<char> value, int nameLine, int nameColumn, int valueLine, int valueColumn)
@@ -1055,10 +1080,10 @@ public class XmlRuntimeTests
 
         public void OnError(string message, int line, int column) => Assert.Fail(message);
 
-        private static void ParseOther()
+        private static void ParseOther(int nameLength = 100)
         {
             var handler = new XmlReadPrintHandler() { Writer = TextWriter.Null };
-            XmlParser.Parse($"<{new string('z', 100)}/>", ref handler);
+            XmlParser.Parse($"<{new string('z', nameLength)}/>", ref handler);
         }
     }
 
