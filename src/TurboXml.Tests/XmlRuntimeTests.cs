@@ -542,6 +542,29 @@ public class XmlRuntimeTests
     }
 
     [TestMethod]
+    public void TestRejectInvalidBytes()
+    {
+        var options = new XmlParserOptions { RejectInvalidBytes = true };
+        foreach (var (before, after) in new[]
+                 {
+                     ("<a>\n", "</a>"), ("<a b=\"", "\"/>"), ("<a", "/>"), ("<a><!--", "--></a>"), ("<a><![CDATA[", "]]></a>"), ("<a><?p ", "?></a>"),
+                     ("<a>", ""), ($"<a>{new string('x', 50_000)}", "</a>"),
+                 })
+        {
+            byte[] bytes = [.. Encoding.UTF8.GetBytes(before), 0xC5, .. Encoding.UTF8.GetBytes(after)];
+            var exception = Assert.ThrowsExactly<XmlException>(() => XmlParser.Parse(new MemoryStream(bytes), new EmptyReadHandler(), options), before);
+
+            var line = before.Count(c => c == '\n');
+            Assert.AreEqual(line + 1, exception.LineNumber, before);
+            Assert.AreEqual(before.Length - (before.LastIndexOf('\n') + 1) + 1, exception.LinePosition, before);
+        }
+
+        // U+FFFD itself is a valid character
+        var xml = "<a b=\"\uFFFD\">\uFFFD\u0159</a>";
+        Assert.AreEqual(ParsePrint(xml), ParsePrint(new MemoryStream(Encoding.UTF8.GetBytes(xml)), options));
+    }
+
+    [TestMethod]
     public void TestByteOrderMarkWithGivenEncoding()
     {
         foreach (var (encoding, encodingName) in new (Encoding, string)[]

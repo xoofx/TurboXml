@@ -63,6 +63,13 @@ internal struct StreamCharProvider : ICharProvider, IDisposable
             encoding ??= Encoding.UTF8;
         }
 
+        if (options.RejectInvalidBytes)
+        {
+            // U+FFFF is not an XML character, so the parser reports an error at its position wherever it is
+            encoding = (Encoding)encoding.Clone();
+            encoding.DecoderFallback = new DecoderReplacementFallback("\uFFFF");
+        }
+
         _decoder = encoding.GetDecoder();
         _text = ArrayPool<char>.Shared.Rent(encoding.GetMaxCharCount(_buffer.Length));
 

@@ -98,6 +98,7 @@ This parser is following the [Extensible Markup Language (XML) 1.0 (Fifth Editio
 - This parser checks for well formed XML, matching begin and end tags and report an error if they are not matching
 - By default, this parser accepts XML fragments: no root element, more than one root element, or text outside the root element. Set `XmlParserOptions.RejectFragments` to `true` to report an error for them.
 - The encoding of a stream is taken from `XmlParserOptions.Encoding`, a byte order mark, the first bytes or the XML declaration, in this order; an unsupported encoding in the declaration is an error. Encodings such as `windows-1250` need `Encoding.RegisterProvider(CodePagesEncodingProvider.Instance)`.
+- By default, bytes that are not valid in the encoding of a stream are replaced, usually by U+FFFD. Set `XmlParserOptions.RejectInvalidBytes` to `true` to report an error for them.
 - This parser does not check for duplicated attributes.
   - It is the responsibility of the XML handler to implement such a check. The rationale is that the check can be performed more efficiently depending on user scenarios (e.g bit flags...etc.)
 

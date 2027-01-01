@@ -42,6 +42,15 @@ public readonly record struct XmlParserOptions(Encoding? Encoding = null)
     /// as the production <c>document</c> of the XML specification requires. Whitespace outside the root element is still reported as text.
     /// </remarks>
     public bool RejectFragments { get; init; }
+
+    /// <summary>
+    /// Gets whether bytes of a stream that are not valid in its encoding are rejected.
+    /// </summary>
+    /// <remarks>
+    /// The default value is <see langword="false"/>, which replaces them as the encoding does, usually by U+FFFD. When <see langword="true"/>,
+    /// TurboXml reports an error at their position, as section 4.3.3 of the XML specification requires. This replaces the decoder fallback of <see cref="Encoding"/>.
+    /// </remarks>
+    public bool RejectInvalidBytes { get; init; }
 }
 
 /// <summary>
