@@ -81,4 +81,7 @@ internal struct StringCharProvider : ICharProvider
         index = _index;
         return true;
     }
+
+    // The characters are already decoded, so the declaration does not matter
+    public bool IsDeclaredEncodingSupported => true;
 }

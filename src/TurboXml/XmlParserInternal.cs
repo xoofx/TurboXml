@@ -1585,6 +1585,12 @@ internal ref struct XmlParserInternal
             if (!IsEncodingName(encoding))
                 XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidEncodingName, line, column);
 
+            // 4.3.3: it is a fatal error when the encoding cannot be processed or is not that of the document
+            if (!_stream.IsDeclaredEncodingSupported)
+                XmlThrowHelper.ThrowInvalidXml(XmlThrow.UnsupportedEncoding, line, column);
+
+            encodingBuffer = _buffer;
+
             c = ReadNext();
             hasSpaces = SkipSpaces(ref c);
         }
