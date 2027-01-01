@@ -50,7 +50,10 @@ internal enum XmlThrow
     InvalidSecondRootElement,
     InvalidTextOutsideRootElement,
     InvalidMissingRootElement,
-    InvalidCDATAEndInText
+    InvalidCDATAEndInText,
+    InvalidVersion,
+    InvalidEncodingName,
+    InvalidStandalone
 }
 
 internal static class XmlThrowHelper
@@ -111,6 +114,9 @@ internal static class XmlThrowHelper
             XmlThrow.InvalidTextOutsideRootElement => "Invalid text outside the root element. Only whitespace is allowed",
             XmlThrow.InvalidMissingRootElement => "Invalid document. Expecting a root element",
             XmlThrow.InvalidCDATAEndInText => "Invalid character sequence ]]> outside a CDATA section",
+            XmlThrow.InvalidVersion => "Invalid version in the XML declaration. Expecting 1. and digits",
+            XmlThrow.InvalidEncodingName => "Invalid encoding name in the XML declaration",
+            XmlThrow.InvalidStandalone => "Invalid standalone value in the XML declaration. Expecting yes or no",
             _ => "Unexpected XML parsing error"
         };
     }

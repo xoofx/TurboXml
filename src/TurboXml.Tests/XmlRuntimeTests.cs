@@ -459,6 +459,27 @@ public class XmlRuntimeTests
     }
 
     [TestMethod]
+    public void TestInvalidValuesInXmlDeclaration()
+    {
+        foreach (var (attributes, message) in new[]
+                 {
+                     ("version=''", "version"), ("version='1.'", "version"), ("version='2.0'", "version"), ("version='1.0a'", "version"),
+                     ("version='1.0' encoding=''", "encoding name"), ("version='1.0' encoding='8bit'", "encoding name"),
+                     ("version='1.0' encoding='utf 8'", "encoding name"), ("version='1.0' encoding='utf-8\"'", "encoding name"),
+                     ("version='1.0' standalone=''", "standalone"), ("version='1.0' standalone='YES'", "standalone"),
+                 })
+        {
+            var xml = $"<?xml {attributes}?><root/>";
+            var fromString = Assert.ThrowsExactly<XmlException>(() => XmlParser.Parse(xml, new EmptyReadHandler()), xml);
+            var fromStream = Assert.ThrowsExactly<XmlException>(() => XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), new EmptyReadHandler()), xml);
+
+            Assert.Contains($"Invalid {message}", fromString.Message);
+            Assert.AreEqual(fromString.Message, fromStream.Message);
+            Assert.AreEqual(xml.LastIndexOf('=') + 2, fromString.LinePosition, xml);
+        }
+    }
+
+    [TestMethod]
     public void TestByteOrderMarkWithGivenEncoding()
     {
         foreach (var (encoding, encodingName) in new (Encoding, string)[]
