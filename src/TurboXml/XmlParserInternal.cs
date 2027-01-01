@@ -1544,7 +1544,12 @@ internal ref struct XmlParserInternal
 
         c = ReadNext();
         SkipSpaces(ref c);
+        line = _line;
+        column = _column;
         var version = ParseAttributeValue(c);
+        if (!version.StartsWith("1.") || version.Length == 2 || version.Slice(2).ContainsAnyExceptInRange('0', '9'))
+            XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidVersion, line, column);
+
         var versionBuffer = _buffer;
 
         c = ReadNext();
@@ -1572,7 +1577,18 @@ internal ref struct XmlParserInternal
 
             c = ReadNext();
             SkipSpaces(ref c);
+            line = _line;
+            column = _column;
             encoding = ParseAttributeValue(c);
+
+            // [81]    EncName    ::=    [A-Za-z] ([A-Za-z0-9._] | '-')*
+            if (!IsEncodingName(encoding))
+                XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidEncodingName, line, column);
+
+            // 4.3.3: it is a fatal error when the encoding cannot be processed or is not that of the document
+            if (!_stream.IsDeclaredEncodingSupported)
+                XmlThrowHelper.ThrowInvalidXml(XmlThrow.UnsupportedEncoding, line, column);
+
             encodingBuffer = _buffer;
 
             c = ReadNext();
@@ -1598,7 +1614,13 @@ internal ref struct XmlParserInternal
 
             c = ReadNext();
             SkipSpaces(ref c);
+            line = _line;
+            column = _column;
             standalone = ParseAttributeValue(c);
+
+            // [32]    SDDecl    ::=    S 'standalone' Eq (("'" ('yes' | 'no') "'") | ('"' ('yes' | 'no') '"'))
+            if (standalone is not ("yes" or "no"))
+                XmlThrowHelper.ThrowInvalidXml(XmlThrow.InvalidStandalone, line, column);
 
             c = ReadNext();
             SkipSpaces(ref c);
@@ -1616,6 +1638,20 @@ internal ref struct XmlParserInternal
         encoding = InCurrentBuffer(encoding, encodingBuffer);
         _handler.OnXmlDeclaration(version, encoding, standalone, startLine, startColumn);
         ClearCharacterBuffer();
+    }
+
+    private static bool IsEncodingName(ReadOnlySpan<char> name)
+    {
+        if (name.IsEmpty || !char.IsAsciiLetter(name[0]))
+            return false;
+
+        foreach (var c in name)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-'))
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>

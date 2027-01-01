@@ -26,14 +26,21 @@ internal struct StreamCharProvider : ICharProvider, IDisposable
     private int _length;
     private nint _index;
 
-    public StreamCharProvider(Stream stream, Encoding? encoding)
+    /// <summary>
+    /// The number of bytes at the start of the stream in which an XML declaration is searched for its encoding. It must be smaller than the buffer.
+    /// </summary>
+    private const int MaxDeclarationLength = 1024;
+
+    public StreamCharProvider(Stream stream, XmlParserOptions options)
     {
         _stream = stream;
         _buffer = ArrayPool<byte>.Shared.Rent(16384);
         _length = 0;
         _index = 0;
         _bufferOffset = 0;
+        IsDeclaredEncodingSupported = true;
 
+        var encoding = options.Encoding;
         var byteOrderMarkLength = 0;
         if (encoding is null)
         {
@@ -43,11 +50,24 @@ internal struct StreamCharProvider : ICharProvider, IDisposable
                 encoding ??= detectedEncoding;
             }
 
-            encoding ??= Encoding.UTF8;
             if (byteOrderMarkLength > 0)
             {
                 _stream.Position += byteOrderMarkLength;
             }
+            else if (encoding is null || encoding is UTF8Encoding)
+            {
+                // The characters of the declaration are the same in all encodings based on ASCII, and only the declaration tells which one it is
+                encoding = ReadDeclaredEncodingOrNull();
+            }
+
+            encoding ??= Encoding.UTF8;
+        }
+
+        if (options.RejectInvalidBytes)
+        {
+            // U+FFFF is not an XML character, so the parser reports an error at its position wherever it is
+            encoding = (Encoding)encoding.Clone();
+            encoding.DecoderFallback = new DecoderReplacementFallback("\uFFFF");
         }
 
         _decoder = encoding.GetDecoder();
@@ -62,6 +82,98 @@ internal struct StreamCharProvider : ICharProvider, IDisposable
             {
                 _index = 1;
             }
+        }
+    }
+
+    public bool IsDeclaredEncodingSupported { get; private set; }
+
+    /// <summary>
+    /// Reads the start of the stream and gets the encoding of its XML declaration. The bytes stay in the buffer for <see cref="FillBuffer"/>.
+    /// </summary>
+    /// <returns>The encoding or null if there is no declaration, or if it has no encoding or not a supported one.</returns>
+    private Encoding? ReadDeclaredEncodingOrNull()
+    {
+        var start = "<?xml"u8;
+        ReadOnlySpan<byte> bytes;
+        while (true)
+        {
+            var read = _stream.Read(_buffer, _bufferOffset, MaxDeclarationLength - _bufferOffset);
+            _bufferOffset += read;
+            bytes = _buffer.AsSpan(0, _bufferOffset);
+            if (!bytes.StartsWith(start) && !start.StartsWith(bytes))
+            {
+                return null;
+            }
+
+            var end = bytes.IndexOf("?>"u8);
+            if (end >= 0)
+            {
+                bytes = bytes.Slice(0, end);
+                break;
+            }
+
+            if (read == 0)
+            {
+                break;
+            }
+        }
+
+        // Without a whitespace it is a processing instruction, such as <?xml-stylesheet
+        if (bytes.Length <= start.Length || !bytes.StartsWith(start) || !XmlChar.IsWhiteSpace((char)bytes[start.Length]) || !TryFindEncodingName(bytes.Slice(start.Length), out var name))
+        {
+            return null;
+        }
+
+        try
+        {
+            var encoding = Encoding.GetEncoding(Encoding.ASCII.GetString(name));
+
+            // The declaration was found as ASCII, so an encoding that writes it otherwise, such as UTF-16, is not that of the document
+            IsDeclaredEncodingSupported = encoding.GetBytes("<?xml").AsSpan().SequenceEqual(start);
+            return IsDeclaredEncodingSupported ? encoding : null;
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException)
+        {
+            IsDeclaredEncodingSupported = false;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Finds the value of the attribute encoding. An invalid declaration is not reported here, but by the parser.
+    /// </summary>
+    private static bool TryFindEncodingName(ReadOnlySpan<byte> attributes, out ReadOnlySpan<byte> name)
+    {
+        var whitespace = " \t\r\n"u8;
+        while (true)
+        {
+            name = default;
+            var equal = attributes.IndexOf((byte)'=');
+            if (equal < 0)
+            {
+                return false;
+            }
+
+            var attribute = attributes.Slice(0, equal).Trim(whitespace);
+            attributes = attributes.Slice(equal + 1).TrimStart(whitespace);
+            if (attributes.IsEmpty || attributes[0] is not ((byte)'"' or (byte)'\''))
+            {
+                return false;
+            }
+
+            var length = attributes.Slice(1).IndexOf(attributes[0]);
+            if (length < 0)
+            {
+                return false;
+            }
+
+            name = attributes.Slice(1, length);
+            if (attribute.SequenceEqual("encoding"u8))
+            {
+                return true;
+            }
+
+            attributes = attributes.Slice(length + 2);
         }
     }
 

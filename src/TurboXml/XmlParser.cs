@@ -11,7 +11,7 @@ namespace TurboXml;
 /// <summary>
 /// Parsing options for the <see cref="XmlParser"/> class.
 /// </summary>
-/// <param name="Encoding">Force using this encoding when parsing a stream. A byte order mark at the start of the stream is skipped. By default, TurboXml will detect the encoding by following the XML specs.</param>
+/// <param name="Encoding">Force using this encoding when parsing a stream. A byte order mark at the start of the stream is skipped. By default, TurboXml will detect the encoding by following the XML specs: from a byte order mark, the first bytes or the XML declaration.</param>
 public readonly record struct XmlParserOptions(Encoding? Encoding = null)
 {
     /// <summary>
@@ -21,7 +21,7 @@ public readonly record struct XmlParserOptions(Encoding? Encoding = null)
     {
     }
 
-    /// <summary>Force using this encoding when parsing a stream. A byte order mark at the start of the stream is skipped. By default, TurboXml will detect the encoding by following the XML specs.</summary>
+    /// <summary>Force using this encoding when parsing a stream. A byte order mark at the start of the stream is skipped. By default, TurboXml will detect the encoding by following the XML specs: from a byte order mark, the first bytes or the XML declaration.</summary>
     public Encoding? Encoding { get; init; } = Encoding;
 
     /// <summary>
@@ -42,6 +42,15 @@ public readonly record struct XmlParserOptions(Encoding? Encoding = null)
     /// as the production <c>document</c> of the XML specification requires. Whitespace outside the root element is still reported as text.
     /// </remarks>
     public bool RejectFragments { get; init; }
+
+    /// <summary>
+    /// Gets whether bytes of a stream that are not valid in its encoding are rejected.
+    /// </summary>
+    /// <remarks>
+    /// The default value is <see langword="false"/>, which replaces them as the encoding does, usually by U+FFFD. When <see langword="true"/>,
+    /// TurboXml reports an error at their position, as section 4.3.3 of the XML specification requires. This replaces the decoder fallback of <see cref="Encoding"/>.
+    /// </remarks>
+    public bool RejectInvalidBytes { get; init; }
 }
 
 /// <summary>
@@ -61,7 +70,7 @@ public static class XmlParser
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(handler);
 
-        var charProvider = new StreamCharProvider(stream, null);
+        var charProvider = new StreamCharProvider(stream, default);
         try
         {
             using var parser = new XmlParserInternal<TXmlHandler, StreamCharProvider>(ref handler, ref charProvider, default);
@@ -84,7 +93,7 @@ public static class XmlParser
     {
         ArgumentNullException.ThrowIfNull(stream);
 
-        var charProvider = new StreamCharProvider(stream, null);
+        var charProvider = new StreamCharProvider(stream, default);
         try
         {
             using var parser = new XmlParserInternal<TXmlHandler, StreamCharProvider>(ref handler, ref charProvider, default);
@@ -142,7 +151,7 @@ public static class XmlParser
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(handler);
         
-        var charProvider = new StreamCharProvider(stream, options.Encoding);
+        var charProvider = new StreamCharProvider(stream, options);
         try
         {
             using var parser = new XmlParserInternal<TXmlHandler, StreamCharProvider>(ref handler, ref charProvider, options);
@@ -165,7 +174,7 @@ public static class XmlParser
     {
         ArgumentNullException.ThrowIfNull(stream);
 
-        var charProvider = new StreamCharProvider(stream, options.Encoding);
+        var charProvider = new StreamCharProvider(stream, options);
         try
         {
             using var parser = new XmlParserInternal<TXmlHandler, StreamCharProvider>(ref handler, ref charProvider, options);

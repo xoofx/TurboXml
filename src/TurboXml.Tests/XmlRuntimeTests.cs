@@ -459,6 +459,112 @@ public class XmlRuntimeTests
     }
 
     [TestMethod]
+    public void TestDeclaredEncoding()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        foreach (var name in new[] { "windows-1250", "iso-8859-2", "ISO-8859-1", "us-ascii", "utf-8", "UTF-8", "shift_jis" })
+        {
+            var text = name switch { "shift_jis" => "\u65E5\u672C", "us-ascii" => "a", "ISO-8859-1" => "\u00E1", _ => "\u0159\u00E1" };
+            foreach (var declaration in new[]
+                     {
+                         $"<?xml version=\"1.0\" encoding=\"{name}\"?>",
+                         $"<?xml version='1.0'\r\n encoding = '{name}' standalone='yes' ?>",
+                     })
+            {
+                // Longer than the buffer of the provider, so that the bytes read for the declaration are followed by others
+                var xml = $"{declaration}<root a=\"{text}\">{string.Concat(Enumerable.Repeat(text, 20_000))}</root>";
+                var bytes = Encoding.GetEncoding(name).GetBytes(xml);
+                var expecting = ParsePrint(xml);
+                Assert.AreEqual(expecting, ParsePrint(new MemoryStream(bytes)), declaration);
+                Assert.AreEqual(expecting, ParsePrint(new OneByteReadStream(bytes)), $"One byte per read: {declaration}");
+            }
+        }
+    }
+
+    [TestMethod]
+    public void TestGivenEncodingAndByteOrderMarkPrecedeDeclaredEncoding()
+    {
+        var xml = "<?xml version=\"1.0\" encoding=\"iso-8859-1\"?><root>\u0159</root>";
+        var bytes = Encoding.UTF8.GetBytes(xml);
+        var expecting = ParsePrint(xml);
+
+        Assert.AreEqual(expecting, ParsePrint(new MemoryStream(bytes), new XmlParserOptions(Encoding.UTF8)));
+        Assert.AreEqual(expecting, ParsePrint(new MemoryStream([0xEF, 0xBB, 0xBF, .. bytes])));
+    }
+
+    [TestMethod]
+    public void TestUnsupportedDeclaredEncoding()
+    {
+        foreach (var name in new[] { "unknown", "utf-16", "utf-32" })
+        {
+            var xml = $"<?xml version=\"1.0\" encoding=\"{name}\"?><root/>";
+            var exception = Assert.ThrowsExactly<XmlException>(
+                () => XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), new EmptyReadHandler()), name);
+
+            Assert.Contains("Unsupported encoding", exception.Message);
+            Assert.AreEqual(1, exception.LineNumber);
+            Assert.AreEqual(30, exception.LinePosition);
+
+            // A string is already decoded
+            ParsePrint(xml);
+        }
+    }
+
+    [TestMethod]
+    public void TestInvalidValuesInXmlDeclaration()
+    {
+        foreach (var (attributes, message) in new[]
+                 {
+                     ("version=''", "version"), ("version='1.'", "version"), ("version='2.0'", "version"), ("version='1.0a'", "version"),
+                     ("version='1.0' encoding=''", "encoding name"), ("version='1.0' encoding='8bit'", "encoding name"),
+                     ("version='1.0' encoding='utf 8'", "encoding name"), ("version='1.0' encoding='utf-8\"'", "encoding name"),
+                     ("version='1.0' standalone=''", "standalone"), ("version='1.0' standalone='YES'", "standalone"),
+                 })
+        {
+            var xml = $"<?xml {attributes}?><root/>";
+            var fromString = Assert.ThrowsExactly<XmlException>(() => XmlParser.Parse(xml, new EmptyReadHandler()), xml);
+            var fromStream = Assert.ThrowsExactly<XmlException>(() => XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), new EmptyReadHandler()), xml);
+
+            Assert.Contains($"Invalid {message}", fromString.Message);
+            Assert.AreEqual(fromString.Message, fromStream.Message);
+            Assert.AreEqual(xml.LastIndexOf('=') + 2, fromString.LinePosition, xml);
+        }
+    }
+
+    [TestMethod]
+    public void TestProcessingInstructionWithEncodingIsNotXmlDeclaration()
+    {
+        var instruction = "<?xml-stylesheet version='1.0' encoding='iso-8859-1'?><root>\u0159</root>";
+        foreach (var xml in new[] { instruction, $"<?xml version='1.0'?>{instruction}" })
+        {
+            Assert.AreEqual(ParsePrint(xml), ParsePrint(new MemoryStream(Encoding.UTF8.GetBytes(xml))), xml);
+        }
+    }
+
+    [TestMethod]
+    public void TestRejectInvalidBytes()
+    {
+        var options = new XmlParserOptions { RejectInvalidBytes = true };
+        foreach (var (before, after) in new[]
+                 {
+                     ("<a>\n", "</a>"), ("<a b=\"", "\"/>"), ("<a", "/>"), ("<a><!--", "--></a>"), ("<a><![CDATA[", "]]></a>"), ("<a><?p ", "?></a>"),
+                     ("<a>", ""), ($"<a>{new string('x', 50_000)}", "</a>"),
+                 })
+        {
+            byte[] bytes = [.. Encoding.UTF8.GetBytes(before), 0xC5, .. Encoding.UTF8.GetBytes(after)];
+            var exception = Assert.ThrowsExactly<XmlException>(() => XmlParser.Parse(new MemoryStream(bytes), new EmptyReadHandler(), options), before);
+
+            var line = before.Count(c => c == '\n');
+            Assert.AreEqual(line + 1, exception.LineNumber, before);
+            Assert.AreEqual(before.Length - (before.LastIndexOf('\n') + 1) + 1, exception.LinePosition, before);
+        }
+
+        // U+FFFD itself is a valid character
+        var xml = "<a b=\"\uFFFD\">\uFFFD\u0159</a>";
+        Assert.AreEqual(ParsePrint(xml), ParsePrint(new MemoryStream(Encoding.UTF8.GetBytes(xml)), options));
+    }
+
+    [TestMethod]
     public void TestByteOrderMarkWithGivenEncoding()
     {
         foreach (var (encoding, encodingName) in new (Encoding, string)[]
@@ -1043,7 +1149,8 @@ public class XmlRuntimeTests
         static void Parse(string xml, ref NestedParseHandler handler, bool fromStream)
         {
             if (fromStream)
-                XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), ref handler);
+                // The encodings in the declarations do not exist, so the encoding is given
+                XmlParser.Parse(new MemoryStream(Encoding.UTF8.GetBytes(xml)), ref handler, new XmlParserOptions(Encoding.UTF8));
             else
                 XmlParser.Parse(xml, ref handler);
         }

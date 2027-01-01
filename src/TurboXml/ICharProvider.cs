@@ -45,4 +45,9 @@ internal interface ICharProvider
     /// <param name="index">The position in <paramref name="text"/> of the next character to read if true is returned.</param>
     /// <returns><c>true</c> if the input is a string; otherwise <c>false</c></returns>
     bool TryGetText([NotNullWhen(true)] out string? text, out int index);
+
+    /// <summary>
+    /// Gets whether the input can be decoded by the encoding of its XML declaration.
+    /// </summary>
+    bool IsDeclaredEncodingSupported { get; }
 }
